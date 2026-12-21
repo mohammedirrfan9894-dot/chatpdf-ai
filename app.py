@@ -1,368 +1,218 @@
+import io
 import math
 import re
 from collections import Counter
+
 import streamlit as st
-from pypdf import PdfReader
 from google import genai
+from pypdf import PdfReader
 
-st.set_page_config(page_title="ChatPDF AI", page_icon="✨", layout="centered")
+MODEL = "gemini-3.5-flash-lite"
 
-# --- ChatGPT Style Dark Minimal CSS ---
+st.set_page_config(page_title="ChatPDF AI", page_icon="✨", layout="wide")
+
 st.markdown("""
 <style>
-    /* Main Background */
-    .stApp {
-        background-color: #212121;
-        color: #ECECEC;
-    }
-
-    /* Sidebar Background */
-    [data-testid="stSidebar"] {
-        background-color: #171717;
-        border-right: 1px solid #2F2F2F;
-    }
-
-    /* Hide Default Streamlit Header & Footer */
-    header[data-testid="stHeader"] {
-        background-color: transparent;
-    }
-    footer {visibility: hidden;}
-
-    /* Centered Welcome Heading */
-    .welcome-title {
-        text-align: center;
-        font-size: 2rem;
-        font-weight: 600;
-        color: #ECECEC;
-        margin-top: 18vh;
-        margin-bottom: 0.5rem;
-    }
-    .welcome-sub {
-        text-align: center;
-        font-size: 0.95rem;
-        color: #9B9B9B;
-        margin-bottom: 2rem;
-    }
-
-    /* Chat Message Bubbles */
-    [data-testid="stChatMessage"] {
-        background-color: transparent;
-        padding: 0.85rem 0.5rem;
-        border-radius: 12px;
-    }
-
-    /* User Message Bubble */
-    [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
-        background-color: #2F2F2F;
-        border-radius: 18px;
-        padding: 0.75rem 1.1rem;
-        margin-left: auto;
-        margin-bottom: 0.6rem;
-        max-width: 85%;
-    }
-
-    /* Chat Input Box (Floating Pill Style) */
-    [data-testid="stChatInput"] {
-        background-color: #2F2F2F !important;
-        border-radius: 26px !important;
-        border: 1px solid #424242 !important;
-        padding: 0.25rem 0.5rem;
-    }
-    [data-testid="stChatInput"] textarea {
-        color: #ECECEC !important;
-    }
-
-    /* Buttons (Subtle ChatGPT Pill Style) */
-    .stButton > button {
-        background-color: #2F2F2F;
-        color: #ECECEC;
-        border: 1px solid #424242;
-        border-radius: 20px;
-        padding: 0.45rem 1rem;
-        font-size: 0.9rem;
-        transition: all 0.2s ease;
-    }
-    .stButton > button:hover {
-        background-color: #3E3E3E;
-        border-color: #666666;
-        color: #FFFFFF;
-    }
-
-    /* Expander Styling */
-    [data-testid="stExpander"] {
-        background-color: #2A2A2A;
-        border: 1px solid #3A3A3A;
-        border-radius: 12px;
-    }
-
-    /* Status pill */
-    .status-pill {
-        background-color: #2A2A2A;
-        color: #B4B4B4;
-        border: 1px solid #3A3A3A;
-        border-radius: 20px;
-        padding: 0.35rem 0.9rem;
-        font-size: 0.82rem;
-        display: inline-block;
-        margin-bottom: 1rem;
-    }
-
-    /* Mobile Responsive Tweaks */
-    @media (max-width: 768px) {
-        .welcome-title { font-size: 1.5rem; margin-top: 10vh; }
-        .stButton > button { width: 100%; margin-bottom: 0.4rem; }
-        .block-container { padding-top: 1rem; padding-left: 0.8rem; padding-right: 0.8rem; }
-        [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
-            max-width: 95%;
-        }
-    }
+.stApp {background:#212121; color:#ECECEC;}
+header[data-testid="stHeader"] {background:transparent;}
+footer {visibility:hidden;}
+.block-container {max-width:48rem; padding-top:3.5rem; padding-bottom:8rem;}
+[data-testid="stSidebar"] {background:#171717;}
+[data-testid="stSidebar"] .stButton > button {
+  background:transparent; border:0; justify-content:flex-start; border-radius:10px;}
+[data-testid="stSidebar"] .stButton > button:hover {background:#2F2F2F;}
+.stButton > button {
+  background:transparent; color:#ECECEC; border:1px solid #424242;
+  border-radius:999px; transition:background .15s;}
+.stButton > button:hover {background:#2F2F2F; color:#FFF; border-color:#555;}
+.stButton > button:focus-visible {outline:2px solid #FFF;}
+.hero {text-align:center; font-size:1.8rem; font-weight:500; margin:22vh 0 1.5rem;}
+[data-testid="stChatMessage"] {background:transparent; padding:.5rem 0;}
+[class*="st-key-user_"] [data-testid="stChatMessage"] {
+  background:#303030; border-radius:22px; padding:.6rem 1.1rem;
+  width:fit-content; max-width:75%; margin-left:auto;}
+[class*="st-key-user_"] [data-testid^="stChatMessageAvatar"] {display:none;}
+[data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] {background:#212121;}
+[data-testid="stBottomBlockContainer"] {max-width:48rem; padding-bottom:.5rem;}
+[data-testid="stChatInput"] > div {
+  background:#303030; border:1px solid #3F3F3F; border-radius:28px;}
+[data-testid="stChatInput"] textarea {color:#ECECEC;}
+[data-testid="stExpander"] details {border:1px solid #383838; border-radius:12px;}
+.note {text-align:center; color:#9B9B9B; font-size:.75rem; margin-top:1rem;}
+@media (max-width:768px) {
+  .hero {font-size:1.4rem; margin-top:14vh;}
+  [class*="st-key-user_"] [data-testid="stChatMessage"] {max-width:92%;}
+}
 </style>
 """, unsafe_allow_html=True)
 
-# --- Initialize Chat History ---
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+ss = st.session_state
+ss.setdefault("messages", [])
+ss.setdefault("files", {})      # name -> bytes
+ss.setdefault("pending", None)  # question waiting for an answer
 
-# --- Sidebar: Clean Minimal Controls ---
-with st.sidebar:
-    st.markdown("### ✨ ChatPDF AI")
-    if st.button("＋ New Chat", use_container_width=True):
-        st.session_state.messages = []
-        st.rerun()
+STOP_WORDS = set("""a an the is are was were be been being in on at to for of with by from as into
+and or but if then else that this these those it its they them their we our you your i my do does
+did have has had can could will would should what which who when where why how about""".split())
 
-    st.divider()
-
-    uploaded_files = st.file_uploader(
-        "Attach PDF(s)",
-        type="pdf",
-        accept_multiple_files=True
-    )
-
-    language = st.selectbox("Response Language", ["English", "Tamil", "Tanglish"])
-
-    st.divider()
-
-    if "GEMINI_API_KEY" in st.secrets:
-        api_key = st.secrets["GEMINI_API_KEY"]
-        st.caption("🟢 Connected to Gemini AI")
-    else:
-        api_key = st.text_input("Gemini API Key", type="password", placeholder="Paste key...")
-        st.caption("Free key: [aistudio.google.com](https://aistudio.google.com)")
-
-STOP_WORDS = {
-    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
-    "in", "on", "at", "to", "for", "of", "with", "by", "from", "as", "into",
-    "and", "or", "but", "if", "then", "else", "that", "this", "these", "those",
-    "it", "its", "they", "them", "their", "we", "our", "you", "your", "i", "my",
-    "do", "does", "did", "have", "has", "had", "can", "could", "will", "would",
-    "should", "what", "which", "who", "when", "where", "why", "how", "about"
-}
 
 def tokenize(text):
-    words = re.findall(r"[a-zA-Z0-9]+", text.lower())
+    # \w with Tamil range, so Tamil PDFs can be searched too
+    words = re.findall(r"[\w\u0B80-\u0BFF]+", text.lower())
     return [w for w in words if w not in STOP_WORDS and len(w) > 1]
 
-# --- Helper Function 1: Multi-PDF Clean Sentence-Aware Chunking ---
-def extract_chunks_from_pdfs(files, target_size=600):
+
+@st.cache_data(show_spinner=False)
+def read_pdf(name, data, size=600):
+    reader = PdfReader(io.BytesIO(data))
     chunks = []
-    full_text_list = []
-    total_pages = 0
+    for number, page in enumerate(reader.pages, start=1):
+        text = " ".join((page.extract_text() or "").split())
+        current = ""
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            if current and len(current) + len(sentence) > size:
+                chunks.append({"source": name, "page": number, "text": current.strip()})
+                current = ""
+            current += sentence + " "
+        if current.strip():
+            chunks.append({"source": name, "page": number, "text": current.strip()})
+    return chunks
 
-    for file in files:
-        reader = PdfReader(file)
-        total_pages += len(reader.pages)
-        file_name = file.name
 
-        for page_num, page in enumerate(reader.pages):
-            text = page.extract_text()
-            if not text:
-                continue
-            clean_text = " ".join(text.split())
-            full_text_list.append(clean_text)
+def search(query, chunks, top_k=3):
+    docs = [tokenize(c["text"]) for c in chunks]
+    df = Counter(word for doc in docs for word in set(doc))
 
-            sentences = re.split(r'(?<=[.!?])\s+', clean_text)
-            current_chunk = ""
+    def vector(tokens):
+        return {w: n / len(tokens) * (math.log((len(docs) + 1) / (df[w] + 1)) + 1)
+                for w, n in Counter(tokens).items() if w in df}
 
-            for sent in sentences:
-                if len(current_chunk) + len(sent) <= target_size:
-                    current_chunk += sent + " "
-                else:
-                    if current_chunk.strip():
-                        chunks.append({
-                            "source": file_name,
-                            "page": page_num + 1,
-                            "text": current_chunk.strip()
-                        })
-                    current_chunk = sent + " "
-
-            if current_chunk.strip():
-                chunks.append({
-                    "source": file_name,
-                    "page": page_num + 1,
-                    "text": current_chunk.strip()
-                })
-
-    return chunks, total_pages, "\n".join(full_text_list)
-
-# --- Helper Function 2: Pure Python ML Search (TF-IDF + Cosine Similarity) ---
-def search_pdfs(query, chunks, top_k=3):
-    docs_tokens = [tokenize(chunk["text"]) for chunk in chunks]
-    query_tokens = tokenize(query)
-
-    if not query_tokens or not docs_tokens:
-        return []
-
-    total_docs = len(docs_tokens)
-    df = Counter()
-    for tokens in docs_tokens:
-        for word in set(tokens):
-            df[word] += 1
-
-    def compute_tfidf(tokens):
-        tf = Counter(tokens)
-        vec = {}
-        for word, count in tf.items():
-            if word in df:
-                idf = math.log((total_docs + 1) / (df[word] + 1)) + 1
-                vec[word] = (count / len(tokens)) * idf
-        return vec
-
-    def cosine_sim(v1, v2):
-        common = set(v1.keys()) & set(v2.keys())
-        dot = sum(v1[w] * v2[w] for w in common)
-        mag1 = math.sqrt(sum(val ** 2 for val in v1.values()))
-        mag2 = math.sqrt(sum(val ** 2 for val in v2.values()))
-        if mag1 == 0 or mag2 == 0:
-            return 0.0
-        return dot / (mag1 * mag2)
-
-    query_vec = compute_tfidf(query_tokens)
+    q = vector(tokenize(query))
+    q_size = math.sqrt(sum(v * v for v in q.values()))
     scored = []
-    for idx, tokens in enumerate(docs_tokens):
-        if not tokens:
-            continue
-        doc_vec = compute_tfidf(tokens)
-        score = cosine_sim(query_vec, doc_vec)
+    for chunk, doc in zip(chunks, docs):
+        d = vector(doc)
+        size = q_size * math.sqrt(sum(v * v for v in d.values()))
+        score = sum(q[w] * d.get(w, 0) for w in q) / size if size else 0
         if score > 0:
-            scored.append({
-                "source": chunks[idx]["source"],
-                "page": chunks[idx]["page"],
-                "score": round(score, 2),
-                "text": chunks[idx]["text"]
-            })
-
-    scored.sort(key=lambda x: x["score"], reverse=True)
+            scored.append({**chunk, "score": round(score, 2)})
+    scored.sort(key=lambda c: c["score"], reverse=True)
     return scored[:top_k]
 
-# --- Helper Function 3: Call Gemini API ---
-def ask_gemini(prompt, key):
-    client = genai.Client(api_key=key)
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt
-    )
-    return response.text
 
-# --- Main App Area ---
-if uploaded_files:
-    chunks, total_pages, full_text = extract_chunks_from_pdfs(uploaded_files)
+def show_sources(sources):
+    if sources:
+        with st.expander("Sources"):
+            for s in sources:
+                st.markdown(f"**{s['source']}**, page {s['page']} (score {s['score']})")
+                st.caption(s["text"])
 
-    # Compact status pill
-    st.markdown(
-        f'<div class="status-pill">📄 {len(uploaded_files)} PDF(s) &nbsp;•&nbsp; {total_pages} Pages &nbsp;•&nbsp; {len(chunks)} Chunks</div>',
-        unsafe_allow_html=True
-    )
 
-    # Show Welcome + Quick Pills if chat is empty
-    if not st.session_state.messages:
-        st.markdown('<div class="welcome-title">What do you want to know?</div>', unsafe_allow_html=True)
-        st.markdown('<div class="welcome-sub">Ask anything about your uploaded PDF(s) or pick a quick action below.</div>', unsafe_allow_html=True)
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("📝 Summarize PDF(s)", use_container_width=True):
-                if not api_key:
-                    st.warning("Please enter your Gemini API key in the sidebar.")
-                else:
-                    with st.spinner("Thinking..."):
-                        prompt = (
-                            f"Summarize the following PDF content in clear bullet points in {language}. "
-                            f"Only use the provided text.\n\nContent:\n{full_text[:15000]}"
-                        )
-                        summary = ask_gemini(prompt, api_key)
-                        st.session_state.messages.append({"role": "user", "content": "Summarize the uploaded PDF(s)."})
-                        st.session_state.messages.append({"role": "assistant", "content": summary, "sources": []})
-                        st.rerun()
-        with col2:
-            if st.button("❓ Generate 5 MCQs", use_container_width=True):
-                if not api_key:
-                    st.warning("Please enter your Gemini API key in the sidebar.")
-                else:
-                    with st.spinner("Thinking..."):
-                        prompt = (
-                            f"Create 5 multiple-choice questions (MCQs) with 4 options (A, B, C, D) and the correct answer "
-                            f"based ONLY on the following PDF content. Write in {language}.\n\nContent:\n{full_text[:15000]}"
-                        )
-                        mcqs = ask_gemini(prompt, api_key)
-                        st.session_state.messages.append({"role": "user", "content": "Generate 5 practice MCQs."})
-                        st.session_state.messages.append({"role": "assistant", "content": mcqs, "sources": []})
-                        st.rerun()
+def ask(label, task=None):
+    """Save the user's message. task is set for Summarize / MCQ buttons."""
+    ss.messages.append({"role": "user", "content": label})
+    ss.pending = {"question": label, "task": task}
 
-    # Display Chat History
-    for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
+
+try:
+    secret_key = st.secrets.get("GEMINI_API_KEY", "")
+except Exception:  # no secrets.toml file
+    secret_key = ""
+
+with st.sidebar:
+    if st.button("📝 New chat", use_container_width=True):
+        ss.messages, ss.files, ss.pending = [], {}, None
+        st.rerun()
+    language = st.selectbox("Response language", ["English", "Tamil", "Tanglish"])
+    if ss.files:
+        st.caption("Files in this chat")
+        for name in ss.files:
+            st.markdown(f"📄 {name}")
+    st.divider()
+    api_key = secret_key or st.text_input("Gemini API key", type="password")
+    if not secret_key:
+        st.caption("Get a key at [aistudio.google.com](https://aistudio.google.com)")
+
+# Chat box with a built-in attach button
+value = st.chat_input("Ask anything about your PDF", accept_file="multiple", file_type=["pdf"])
+if value:
+    for f in value.files:
+        ss.files[f.name] = f.getvalue()
+    if value.text.strip():
+        ask(value.text.strip())
+    st.rerun()
+
+chunks = []
+for name, data in list(ss.files.items()):
+    try:
+        found = read_pdf(name, data)
+    except Exception:
+        st.error(f"Could not open {name}. It may be damaged or password protected.")
+        del ss.files[name]
+        continue
+    if not found:
+        st.warning(f"No text found in {name}. Scanned PDFs are not supported.")
+    chunks += found
+
+if not ss.messages:
+    title = "What do you want to know?" if chunks else "What can I help with?"
+    st.markdown(f'<div class="hero">{title}</div>', unsafe_allow_html=True)
+    if chunks:
+        left, right = st.columns(2)
+        if left.button("📝 Summarize PDF", use_container_width=True):
+            ask("Summarize the PDF", "Summarize the content in clear bullet points.")
+            st.rerun()
+        if right.button("❓ Make 5 MCQs", use_container_width=True):
+            ask("Make 5 MCQs", "Create 5 MCQs with options A-D and the correct answers.")
+            st.rerun()
+    else:
+        st.markdown('<div class="note">Tap the attach icon in the chat box to add a PDF.</div>',
+                    unsafe_allow_html=True)
+
+for i, msg in enumerate(ss.messages):
+    if msg["role"] == "user":
+        with st.container(key=f"user_{i}"):
+            with st.chat_message("user"):
+                st.markdown(msg["content"])
+    else:
+        with st.chat_message("assistant", avatar="✨"):
             st.markdown(msg["content"])
-            if msg.get("sources"):
-                with st.expander("Sources"):
-                    for rank, res in enumerate(msg["sources"], start=1):
-                        st.markdown(f"**#{rank} — {res['source']} (Page {res['page']}, Score: {res['score']})**")
-                        st.caption(res["text"])
+            show_sources(msg.get("sources"))
 
-    # Bottom Floating Chat Input
-    if query := st.chat_input("Message ChatPDF AI..."):
-        st.session_state.messages.append({"role": "user", "content": query})
-        with st.chat_message("user"):
-            st.markdown(query)
-
-        results = search_pdfs(query, chunks, top_k=3)
-
-        if not results and chunks:
-            results = [
-                {
-                    "source": c["source"],
-                    "page": c["page"],
-                    "score": 0.0,
-                    "text": c["text"]
-                }
-                for c in chunks[:3]
-            ]
-
-        with st.chat_message("assistant"):
-            if not api_key:
-                reply = "⚠️ Please paste your Gemini API key in the sidebar first."
-                st.warning(reply)
-                st.session_state.messages.append({"role": "assistant", "content": reply, "sources": results})
-            elif not results:
-                reply = "No text could be extracted from the uploaded PDF(s)."
-                st.warning(reply)
-                st.session_state.messages.append({"role": "assistant", "content": reply, "sources": []})
+if ss.pending:
+    job, ss.pending = ss.pending, None
+    with st.chat_message("assistant", avatar="✨"):
+        sources, answer = [], ""
+        if not api_key:
+            answer = "Add your Gemini API key in the sidebar, then ask again."
+            st.warning(answer)
+        elif not chunks:
+            answer = "Attach a PDF with selectable text, then ask again."
+            st.warning(answer)
+        else:
+            if job["task"]:
+                context = "\n".join(c["text"] for c in chunks)[:15000]
+                request = job["task"]
             else:
+                sources = search(job["question"], chunks) or [
+                    {**c, "score": 0.0} for c in chunks[:3]]
                 context = "\n\n".join(
-                    [f"[{r['source']} - Page {r['page']}]: {r['text']}" for r in results]
-                )
-                with st.spinner("Thinking..."):
-                    prompt = (
-                        f"You are ChatPDF AI. Answer the user's question in {language} using ONLY the PDF context below. "
-                        f"Always mention the file name and page number(s). "
-                        f"If the answer is not in the context, say: 'This information is not available in the uploaded PDF.'\n\n"
-                        f"PDF Context:\n{context}\n\nQuestion: {query}"
-                    )
-                    answer = ask_gemini(prompt, api_key)
-                    st.markdown(answer)
-                    with st.expander("Sources"):
-                        for rank, res in enumerate(results, start=1):
-                            st.markdown(f"**#{rank} — {res['source']} (Page {res['page']}, Score: {res['score']})**")
-                            st.caption(res["text"])
-                    st.session_state.messages.append({"role": "assistant", "content": answer, "sources": results})
-else:
-    st.markdown('<div class="welcome-title">What can I help with?</div>', unsafe_allow_html=True)
-    st.markdown('<div class="welcome-sub">Open the left sidebar (top-left arrow on mobile) and attach a PDF to get started.</div>', unsafe_allow_html=True)
+                    f"[{s['source']} - page {s['page']}] {s['text']}" for s in sources)
+                request = ("Answer the question and mention file name and page number. "
+                           f"Question: {job['question']}")
+            prompt = (f"Use ONLY the PDF context. Reply in {language}. If the answer is not "
+                      f"there, say it is not available in the PDF.\n\n{request}\n\n"
+                      f"PDF context:\n{context}")
+            try:
+                client = genai.Client(api_key=api_key)
+                stream = client.models.generate_content_stream(model=MODEL, contents=prompt)
+                answer = st.write_stream(part.text or "" for part in stream)
+                show_sources(sources)
+            except Exception as error:
+                answer, sources = f"Gemini request failed: {error}", []
+                st.error(answer)
+        ss.messages.append({"role": "assistant", "content": answer, "sources": sources})
+
+if ss.messages:
+    st.markdown('<div class="note">ChatPDF AI can make mistakes. Check important info.</div>',
+                unsafe_allow_html=True)
