@@ -1,162 +1,109 @@
-import math                      # log, sqrt maadhiri maths functions
-import os                        # computer-la save panna settings padikka
-import re                        # text-la words-a thedi edukka
-from collections import Counter  # oru word evlo thadava varudhu nu enna
+import math
+import re
+from collections import Counter
+import streamlit as st
+from pypdf import PdfReader
+from google import genai
 
-import streamlit as st           # web page (UI) create panna
-from pypdf import PdfReader      # PDF-la irundhu text edukka
-from google import genai         # Gemini AI kitta pesa
+st.set_page_config(page_title="ChatPDF AI", page_icon="📄", layout="centered")
 
-MODEL = "gemini-flash-latest"    # eppovum latest Flash model-a kaattum peyar
-
-st.set_page_config(page_title="ChatPDF AI", page_icon="✨", layout="centered")
-
-# CSS = page-oda colour, shape ellam
-CSS = """
+# --- Mobile Responsive CSS ---
+st.markdown("""
 <style>
-.stApp { background-color: #212121; color: #ECECEC; }
-[data-testid='stSidebar'] { background-color: #171717; border-right: 1px solid #2F2F2F; }
-header[data-testid='stHeader'] { background: transparent; }
-footer { visibility: hidden; }
-.welcome-title { text-align: center; font-size: 2rem; font-weight: 600; margin-top: 10vh; }
-.welcome-sub { text-align: center; color: #9B9B9B; margin-bottom: 1.5rem; }
-[data-testid='stChatMessage'] { background: transparent; padding: 0.8rem 0.5rem; }
-[data-testid='stChatInput'] { background-color: #2F2F2F !important;
-    border-radius: 28px !important; border: 1px solid #444 !important; }
-[data-testid='stChatInput'] textarea { color: #ECECEC !important; }
-.stButton > button, .stDownloadButton > button {
-    background-color: #2F2F2F; color: #ECECEC;
-    border: 1px solid #424242; border-radius: 20px; }
-.status-pill { background-color: #2A2A2A; color: #B4B4B4; border: 1px solid #3A3A3A;
-    border-radius: 20px; padding: 0.35rem 0.9rem; font-size: 0.82rem;
-    display: inline-block; margin-bottom: 1rem; }
+    @media (max-width: 768px) {
+        h1 { font-size: 1.6rem !important; }
+        .stButton > button { width: 100%; margin-bottom: 0.5rem; }
+        .block-container { padding-top: 1.5rem; padding-left: 1rem; padding-right: 1rem; }
+    }
 </style>
-"""
-st.markdown(CSS, unsafe_allow_html=True)
+""", unsafe_allow_html=True)
 
-# session_state = page refresh aanaalum data-va nyabagam vechikkum box
-for key, default in {"messages": [], "chunks": [], "full_text": "", "file_id": None}.items():
-    if key not in st.session_state:
-        st.session_state[key] = default
+st.title("📄 ChatPDF AI")
+st.write("Upload one or more PDFs and chat with your documents using ML (TF-IDF + Cosine Similarity) & Gemini AI!")
 
+# --- Initialize Chat History ---
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
-def read_pdf(file):
-    """PDF-oda ella page text-aiyum onna serkkum."""
-    reader = PdfReader(file)
-    return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+# --- Sidebar: Setup & Tools ---
+with st.sidebar:
+    st.header("🔑 Gemini AI Setup")
+    if "GEMINI_API_KEY" in st.secrets:
+        api_key = st.secrets["GEMINI_API_KEY"]
+        st.success("Gemini API Key loaded automatically!")
+    else:
+        api_key = st.text_input("Paste your Free Gemini API Key:", type="password")
+        st.caption("Get a free key at [aistudio.google.com](https://aistudio.google.com)")
+    language = st.selectbox("Answer Language:", ["English", "Tamil", "Tanglish"])
+    st.divider()
+    uploaded_files = st.file_uploader(
+        "Upload PDF files (1 or more)",
+        type="pdf",
+        accept_multiple_files=True
+    )
+    st.divider()
+    if st.button("🗑️ Clear Chat History"):
+        st.session_state.messages = []
+        st.rerun()
 
-
-def make_chunks(text, size=200, overlap=40):
-    """Periya text-a 200 words thundugala pirikkum."""
-    words = text.split()
-    step = size - overlap  # pakkathu thundugal 40 words share pannum
-    return [" ".join(words[i:i + size]) for i in range(0, len(words), step)]
-
+STOP_WORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "in", "on", "at", "to", "for", "of", "with", "by", "from", "as", "into",
+    "and", "or", "but", "if", "then", "else", "that", "this", "these", "those",
+    "it", "its", "they", "them", "their", "we", "our", "you", "your", "i", "my",
+    "do", "does", "did", "have", "has", "had", "can", "could", "will", "would",
+    "should", "what", "which", "who", "when", "where", "why", "how", "about"
+}
 
 def tokenize(text):
-    """English, numbers, Tamil words-a pirichu edukkum."""
-    return re.findall(r"[a-z0-9\u0B80-\u0BFF]+", text.lower())
+    words = re.findall(r"[a-zA-Z0-9]+", text.lower())
+    return [w for w in words if w not in STOP_WORDS and len(w) > 1]
 
+# --- Helper Function 1: Multi-PDF Clean Sentence-Aware Chunking ---
+def extract_chunks_from_pdfs(files, target_size=600):
+    chunks = []
+    full_text_list = []
+    total_pages = 0
 
-def find_chunks(question, chunks, top_k=4):
-    """TF-IDF: question-ku romba poruthamaana thundugala thedum."""
-    docs = [Counter(tokenize(c)) for c in chunks]
-    df = Counter(word for doc in docs for word in doc)  # word ethana thundula irukku
-    idf = {w: math.log((1 + len(docs)) / (1 + n)) + 1 for w, n in df.items()}
+    for file in files:
+        reader = PdfReader(file)
+        total_pages += len(reader.pages)
+        file_name = file.name
 
-    def vector(counts):
-        return {w: c * idf.get(w, 0) for w, c in counts.items()}
+        for page_num, page in enumerate(reader.pages):
+            text = page.extract_text()
+            if not text:
+                continue
+            clean_text = " ".join(text.split())
+            full_text_list.append(clean_text)
 
-    q = vector(Counter(tokenize(question)))
-    q_len = math.sqrt(sum(v * v for v in q.values()))
+            sentences = re.split(r'(?<=[.!?])\s+', clean_text)
+            current_chunk = ""
 
-    scores = []
-    for i, doc in enumerate(docs):
-        d = vector(doc)
-        d_len = math.sqrt(sum(v * v for v in d.values()))
-        dot = sum(value * d.get(w, 0) for w, value in q.items())
-        score = dot / (q_len * d_len) if q_len and d_len else 0  # 0-al divide aagakoodadhu
-        scores.append((score, i))
+            for sent in sentences:
+                if len(current_chunk) + len(sent) <= target_size:
+                    current_chunk += sent + " "
+                else:
+                    if current_chunk.strip():
+                        chunks.append({
+                            "source": file_name,
+                            "page": page_num + 1,
+                            "text": current_chunk.strip()
+                        })
+                    current_chunk = sent + " "
 
-    best = sorted(scores, key=lambda s: (-s[0], s[1]))[:top_k]
-    return [chunks[i] for _, i in best]
+            if current_chunk.strip():
+                chunks.append({
+                    "source": file_name,
+                    "page": page_num + 1,
+                    "text": current_chunk.strip()
+                })
 
+    return chunks, total_pages, "\n".join(full_text_list)
 
-def ask_gemini(api_key, question, context, history):
-    """PDF thundugal + question-a Gemini-ku anuppum."""
-    past = "\n".join(f"{m['role']}: {m['content']}" for m in history[-6:])
-    prompt = (
-        "Answer using only the PDF context. If the answer is not there, say so. "
-        "Reply in the user's language.\n\n"
-        f"PDF context:\n{context}\n\nChat so far:\n{past}\n\nQuestion: {question}"
-    )
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(model=MODEL, contents=prompt)
-    return response.text or "Answer varala. Question-a maathi kelunga."
+# --- Helper Function 2: Pure Python ML Search (TF-IDF + Cosine Similarity) ---
+def search_pdfs(query, chunks, top_k=3):
+    docs_tokens = [tokenize(chunk["text"]) for chunk in chunks]
+    query_tokens = tokenize(query)
 
-
-# ---------- Sidebar ----------
-with st.sidebar:
-    st.header("📄 Document")
-    api_key = st.text_input("Gemini API key", type="password") or os.getenv("GEMINI_API_KEY")
-    pdf = st.file_uploader("PDF upload pannunga", type="pdf")
-
-    if pdf and pdf.file_id != st.session_state.file_id:  # pudhu file-na mattum padi
-        try:
-            text = read_pdf(pdf)
-        except Exception as e:
-            text = ""
-            st.error(f"PDF padikka mudiyala: {e}")
-        st.session_state.full_text = text
-        st.session_state.chunks = make_chunks(text)
-        st.session_state.messages = []
-        st.session_state.file_id = pdf.file_id
-
-    if pdf and not st.session_state.chunks:
-        st.warning("Text kedaikkala. Scan panna (image) PDF-a irukkalaam.")
-
-    if st.button("Clear chat"):
-        st.session_state.messages = []
-
-    chat_box = st.empty()  # download button-ku idam
-
-# ---------- Main page ----------
-if not st.session_state.messages:
-    st.markdown("<div class='welcome-title'>ChatPDF AI ✨</div>", unsafe_allow_html=True)
-    st.markdown("<div class='welcome-sub'>PDF upload panni kelvi kelunga</div>",
-                unsafe_allow_html=True)
-
-if st.session_state.chunks:
-    st.markdown(f"<span class='status-pill'>✅ {len(st.session_state.chunks)} chunks ready</span>",
-                unsafe_allow_html=True)
-
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-
-question = st.chat_input("Ask about your PDF...")
-if question:
-    if not api_key:
-        st.error("Sidebar-la API key podunga.")
-    elif not st.session_state.chunks:
-        st.error("Mudhalla text irukkura PDF upload pannunga.")
-    else:
-        with st.chat_message("user"):
-            st.markdown(question)
-        with st.chat_message("assistant"):
-            try:
-                with st.spinner("Thinking..."):
-                    context = "\n---\n".join(find_chunks(question, st.session_state.chunks))
-                    answer = ask_gemini(api_key, question, context, st.session_state.messages)
-                st.markdown(answer)
-                st.session_state.messages += [
-                    {"role": "user", "content": question},
-                    {"role": "assistant", "content": answer},
-                ]
-            except Exception as e:
-                st.error(f"Error: {e}")
-
-# Answer vandha appuram button potta, latest chat download aagum
-if st.session_state.messages:
-    chat = "\n\n".join(f"{m['role']}: {m['content']}" for m in st.session_state.messages)
-    chat_box.download_button("Download chat", chat, "chat.txt")
+    if not query_tokens or not
