@@ -53,3 +53,77 @@ with st.sidebar:
     st.divider()
     language = st.selectbox("Response Language", ["English", "Tamil", "Tanglish"])
     if st.session_state.messages:
+        chat_export = "\n\n".join(
+            [f"{m['role'].upper()}: {m['content']}" for m in st.session_state.messages]
+        )
+        st.download_button(
+            "📥 Download Chat",
+            data=chat_export,
+            file_name="chatpdf_notes.txt",
+            mime="text/plain",
+            use_container_width=True,
+        )
+    st.divider()
+    if "GEMINI_API_KEY" in st.secrets:
+        api_key = st.secrets["GEMINI_API_KEY"]
+        st.caption("🟢 Connected to Gemini AI")
+    else:
+        api_key = st.text_input("Gemini API Key", type="password", placeholder="Paste key...")
+        st.caption("Free key: [aistudio.google.com](https://aistudio.google.com)")
+
+STOP_WORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "in", "on", "at", "to", "for", "of", "with", "by", "from", "as", "into",
+    "and", "or", "but", "if", "then", "else", "that", "this", "these", "those",
+    "it", "its", "they", "them", "their", "we", "our", "you", "your", "i", "my",
+    "do", "does", "did", "have", "has", "had", "can", "could", "will", "would",
+    "should", "what", "which", "who", "when", "where", "why", "how", "about",
+}
+
+
+def tokenize(text):
+    return [
+        w
+        for w in re.findall(r"[a-zA-Z0-9]+", text.lower())
+        if w not in STOP_WORDS and len(w) > 1
+    ]
+
+
+def extract_chunks_from_pdfs(files, target_size=600):
+    chunks = []
+    full_text_list = []
+    total_pages = 0
+    names = []
+    for file in files:
+        reader = PdfReader(file)
+        total_pages += len(reader.pages)
+        names.append(file.name)
+        for page_num, page in enumerate(reader.pages):
+            text = page.extract_text()
+            if not text:
+                continue
+            clean_text = " ".join(text.split())
+            full_text_list.append(clean_text)
+            current_chunk = ""
+            for sent in re.split(r"(?<=[.!?])\s+", clean_text):
+                if len(current_chunk) + len(sent) <= target_size:
+                    current_chunk += sent + " "
+                else:
+                    if current_chunk.strip():
+                        chunks.append(
+                            {
+                                "source": file.name,
+                                "page": page_num + 1,
+                                "text": current_chunk.strip(),
+                            }
+                        )
+                    current_chunk = sent + " "
+            if current_chunk.strip():
+                chunks.append(
+                    {
+                        "source": file.name,
+                        "page": page_num + 1,
+                        "text": current_chunk.strip(),
+                    }
+                )
+    return chunks, total_pages,
